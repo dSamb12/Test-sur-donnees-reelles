@@ -114,3 +114,55 @@ R['k_anonymat']['G3_G2_et_suppression_classes_lt5'] = {**kstat(keep, QI2), 'enre
 R['utilite_arbre'] = {'G0_initial': util(df), 'G3_apres_suppression': util(keep)}
 json.dump(R, open(f'{OUT}/reel_resultats.json', 'w'), indent=1, default=float, ensure_ascii=False)
 print(json.dumps({k: R[k] for k in ('k_anonymat', 'utilite_arbre')}, indent=1))
+
+# ---- 7. Illustrations (matplotlib) -> reel_sortie/figures/
+import matplotlib; matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+from sklearn.model_selection import cross_val_predict
+from sklearn.metrics import precision_recall_curve, average_precision_score
+FIG = f'{OUT}/figures'; os.makedirs(FIG, exist_ok=True)
+C1, C2, C3 = '#2F5D8C', '#B33A3A', '#6C8EAD'
+def sauver(fig, nom): fig.tight_layout(); fig.savefig(f'{FIG}/{nom}', dpi=200); plt.close(fig)
+# 1. durées : distribution et seuil
+fig, ax = plt.subplots(figsize=(7, 4))
+ax.hist(df.duree_jours.clip(upper=60), bins=60, color=C1)
+ax.axvline(SEUIL_LENT, color=C2, ls='--', label=f'Seuil « lent » = {SEUIL_LENT:g} j')
+for q, lab in ((0.5, 'médiane'), (0.9, 'P90')):
+    ax.axvline(df.duree_jours.quantile(q), color='grey', ls=':'); ax.text(df.duree_jours.quantile(q) + .3, ax.get_ylim()[1] * .9, lab, fontsize=8)
+ax.set_xlabel('Durée soumission → paiement (jours, tronquée à 60)'); ax.set_ylabel('Dossiers'); ax.set_title('Journal réel : distribution des durées'); ax.legend(); sauver(fig, 'reel_01_durees.png')
+# 2. facteurs de lenteur : boucles et jour
+b = R['taux_lent_par_boucles']; j = R['taux_lent_par_jour']
+fig, axs = plt.subplots(1, 2, figsize=(10, 4))
+axs[0].bar(['0', '1', '2', '3', '4 et +'], [b[int(k)][0] * 100 for k in '01234'], color=C1); axs[0].axhline(R['taux_lent'] * 100, color=C2, ls='--')
+axs[0].set_xlabel('Nombre de rejets'); axs[0].set_ylabel('Dossiers lents (%)'); axs[0].set_title('(a) Selon les rejets')
+axs[1].bar(['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'], [j[i] * 100 for i in range(7)], color=C3); axs[1].axhline(R['taux_lent'] * 100, color=C2, ls='--')
+axs[1].set_xlabel('Jour de dépôt'); axs[1].set_title('(b) Selon le jour de dépôt'); sauver(fig, 'reel_02_facteurs.png')
+# 3. arbre : matrice de confusion et importance des variables
+fig, axs = plt.subplots(1, 2, figsize=(10, 4)); cm = np.array(A_ := R['arbre']['confusion'])
+axs[0].imshow(cm, cmap='Blues')
+for (i, k), v in np.ndenumerate(cm): axs[0].text(k, i, str(v), ha='center', va='center', color='white' if v > cm.max() / 2 else 'black')
+axs[0].set_xticks([0, 1], ['prédit non lent', 'prédit lent']); axs[0].set_yticks([0, 1], ['réel non lent', 'réel lent']); axs[0].set_title('Matrice de confusion (validation 40 %)')
+imp = sorted(R['arbre']['importances'].items(), key=lambda t: t[1])
+axs[1].barh([k for k, _ in imp], [v for _, v in imp], color=C1); axs[1].set_title("Importance des variables de l'arbre"); sauver(fig, 'reel_03_arbre.png')
+# 4. courbe précision-rappel (validation croisée)
+fig, ax = plt.subplots(figsize=(5.5, 4.5))
+for nom, cw, col in (('arbre standard', None, C1), ('classes pondérées', 'balanced', C2)):
+    pr = cross_val_predict(mk(cw), X, y, cv=cv, method='predict_proba')[:, 1]
+    p_, r_, _ = precision_recall_curve(y, pr); ax.plot(r_, p_, color=col, label=f'{nom} (AP = {average_precision_score(y, pr):.2f})'.replace('.', ','))
+ax.axhline(y.mean(), color='grey', ls=':', label='taux de base'); ax.set_xlabel('Rappel'); ax.set_ylabel('Précision'); ax.legend(); ax.set_title('Courbe précision-rappel (5 plis)'); sauver(fig, 'reel_04_precision_rappel.png')
+# 5. sécurité : fuites en clair et k-anonymat
+fig, axs = plt.subplots(1, 2, figsize=(10, 4))
+cats = ['identifiants', 'numeros', 'montants']; w = .38; xs = np.arange(3)
+axs[0].bar(xs - w / 2, [R['fuites']['temoin'][c] for c in cats], w, color=C2, label='Entrepôt témoin (clair)')
+axs[0].bar(xs + w / 2, [R['fuites']['securise'][c] for c in cats], w, color=C1, label='Entrepôt sécurisé')
+axs[0].set_xticks(xs, ['Identifiants', 'Numéros', 'Montants']); axs[0].set_ylabel('Valeurs retrouvées en clair'); axs[0].set_ylim(0, 13500); axs[0].legend(loc='upper center'); axs[0].set_title('Recherche de fuites')
+kk = R['k_anonymat']; nom = ['G0', 'G1', 'G2', 'G3']; ks = [kk[k] for k in ('G0_initial', 'G1_boucles_plafonnees_a_3', 'G2_G1_et_jours_regroupes', 'G3_G2_et_suppression_classes_lt5')]
+axs[1].bar(nom, [k['pct_k_ge_5'] for k in ks], color=C3); axs[1].set_ylim(95, 100.5); axs[1].set_ylabel('Enregistrements dans des classes de taille ≥ 5 (%)')
+for i, k in enumerate(ks): axs[1].text(i, k['pct_k_ge_5'] + .1, f"k min = {k['k_min']}", ha='center', fontsize=8)
+axs[1].set_title('k-anonymat par niveau de généralisation'); sauver(fig, 'reel_05_securite.png')
+# 6. coût : stockage
+fig, ax = plt.subplots(figsize=(5, 4)); st = R['stockage_ko']
+ax.bar(['Témoin (clair)', 'Sécurisé'], [st['temoin'], st['securise']], color=[C3, C1])
+for i, v in enumerate([st['temoin'], st['securise']]): ax.text(i, v + 20, f'{v:.0f} Ko', ha='center')
+ax.set_ylabel("Taille de l'entrepôt (Ko)"); ax.set_title(f"Surcoût de stockage : +{st['surcout_pct']:.1f} %".replace('.', ',')); sauver(fig, 'reel_06_stockage.png')
+print('figures :', sorted(os.listdir(FIG)))
